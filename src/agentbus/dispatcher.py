@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shlex
+import logging
 from typing import Awaitable, Callable
 
 from .config import AgentConfig
@@ -10,6 +10,8 @@ from .envelope import Envelope, now_iso
 from .registry import announce_online, make_will
 from .transport import MqttTransport
 from . import topics
+
+logger = logging.getLogger(__name__)
 
 # Wildcard subscription for retained convo-presence claims. There is no
 # dedicated topics.py builder for the wildcard form (only convo_presence(id)
@@ -22,6 +24,14 @@ _CLAIMED_STATUSES = {"claimed", "online"}
 
 def _claim_payload(convo_id: str) -> bytes:
     return json.dumps({"status": "claimed", "convo": convo_id, "ts": now_iso()}).encode()
+
+
+def _failed_claim_payload(convo_id: str) -> bytes:
+    # "failed" is deliberately NOT in _CLAIMED_STATUSES, so a retained publish
+    # of this payload makes `_already_claimed` return False for this convo --
+    # i.e. it retracts the claim rather than merely clearing it, leaving an
+    # audit trail of the failed launch attempt in the retained message.
+    return json.dumps({"status": "failed", "convo": convo_id, "ts": now_iso()}).encode()
 
 
 def _already_claimed(tx: MqttTransport, convo_id: str) -> bool:
@@ -84,7 +94,29 @@ async def run_dispatcher(
                 qos=1,
                 retain=True,
             )
-            await launcher(env)
+            try:
+                await launcher(env)
+            except Exception as e:
+                # One bad launch must not crash the dispatcher (it would stop
+                # ALL further new_convo processing) and must not leave a
+                # stuck "claimed" presence (it would block a legitimate
+                # retry forever). Retract the claim and keep looping.
+                try:
+                    await tx.publish(
+                        topics.convo_presence(env.convo_id),
+                        _failed_claim_payload(env.convo_id),
+                        qos=1,
+                        retain=True,
+                    )
+                except Exception:
+                    pass  # best-effort; do not let claim retraction crash us either
+                claimed_locally.discard(env.convo_id)
+                try:
+                    logger.exception(
+                        "launcher failed for convo %s: %s", env.convo_id, e
+                    )
+                except Exception:
+                    pass  # logging must never crash the dispatcher
 
 
 async def default_launcher(env: Envelope) -> None:

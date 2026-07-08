@@ -95,3 +95,54 @@ async def test_dispatcher_skips_already_claimed_convo(emqx):
     stop.set()
     await task
     assert len(seen) == 0
+
+
+@pytest.mark.asyncio
+async def test_launcher_failure_does_not_crash_dispatcher_and_retracts_claim(emqx):
+    # A launcher failure for one convo must not (a) crash the dispatcher loop
+    # so that OTHER convos stop being processed, nor (b) leave a stuck
+    # retained "claimed" presence that blocks a legitimate retry forever.
+    cfg = AgentConfig(mqtt_url(emqx), "mini-hermes-4", "mini-hermes-4", "p")
+    seen = []
+    fail_next = {"cFail": True}
+
+    async def launcher(env):
+        if env.convo_id == "cFail" and fail_next["cFail"]:
+            fail_next["cFail"] = False
+            raise RuntimeError("boom: launcher failed")
+        seen.append(env)
+
+    stop = asyncio.Event()
+    task = asyncio.create_task(run_dispatcher(cfg, launcher, stop))
+    await asyncio.sleep(1)  # let it subscribe + announce
+
+    a = MqttTransport(mqtt_url(emqx), client_id="A4")
+    async with a:
+        env_fail = Envelope(
+            convo_id="cFail", sender="A4", to="mini-hermes-4", type="new_convo", body="job"
+        )
+        await a.publish(topics.new_lane("mini-hermes-4"), env_fail.to_bytes(), qos=1)
+        await asyncio.sleep(1.5)  # let the failing launch happen and be handled
+
+        # The dispatcher must still be alive and able to process a DIFFERENT convo.
+        env_ok = Envelope(
+            convo_id="cOk", sender="A4", to="mini-hermes-4", type="new_convo", body="job"
+        )
+        await a.publish(topics.new_lane("mini-hermes-4"), env_ok.to_bytes(), qos=1)
+        await asyncio.sleep(1.5)
+
+        assert not task.done(), "dispatcher loop crashed after launcher failure"
+        assert any(e.convo_id == "cOk" for e in seen), "dispatcher did not survive to process cOk"
+
+        # A fresh new_convo (new msg_id) for the SAME convo that failed must be
+        # able to spawn again -- i.e. the claim was retracted, not left stuck.
+        env_retry = Envelope(
+            convo_id="cFail", sender="A4", to="mini-hermes-4", type="new_convo", body="job"
+        )
+        assert env_retry.msg_id != env_fail.msg_id
+        await a.publish(topics.new_lane("mini-hermes-4"), env_retry.to_bytes(), qos=1)
+        await asyncio.sleep(1.5)
+
+    stop.set()
+    await task
+    assert any(e.convo_id == "cFail" for e in seen), "retry for cFail was not able to spawn"
