@@ -1,3 +1,4 @@
+import asyncio
 import json
 import pytest
 from tests.conftest import mqtt_url
@@ -25,6 +26,59 @@ async def test_send_and_listen_between_two(emqx, tmp_path):
     assert isinstance(mid, str)
     got = await hb["listen"](convo_id="c1", timeout=10)
     assert got["body"] == "ping" and got["type"] == "continue"
+    await txa.disconnect()
+    await txb.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_listen_auto_subscribes_convo_inbox(emqx, tmp_path):
+    # Worker B: NO manual tx.subscribe on B's transport -- `listen` itself
+    # must subscribe to the convo inbox on first use for this convo_id.
+    txb = MqttTransport(mqtt_url(emqx), client_id="B4", will=make_will("B4"))
+    await txb.connect()
+    hb = build_handlers(AgentConfig("x", "B4", "B4", "p"), txb, ContextStore(tmp_path / "b4"))
+
+    # Orchestrator A
+    txa = MqttTransport(mqtt_url(emqx), client_id="A4")
+    await txa.connect()
+    ha = build_handlers(AgentConfig("x", "A4", "A4", "p"), txa, ContextStore(tmp_path / "a4"))
+
+    # B starts listening first (this is what should trigger the subscribe).
+    listen_task = asyncio.ensure_future(hb["listen"](convo_id="c4", timeout=10))
+    # Give the subscribe a moment to land before A publishes.
+    await asyncio.sleep(1)
+
+    await ha["send"](to="B4", convo_id="c4", type="continue", body="ping", turn=1)
+
+    got = await listen_task
+    assert got["body"] == "ping" and got["type"] == "continue"
+
+    await txa.disconnect()
+    await txb.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_listen_auto_subscribes_convo_ctl(emqx, tmp_path):
+    # Worker B: NO manual tx.subscribe on B's transport -- `listen` must
+    # also auto-subscribe to the convo's ctl topic so goal_reached/stop
+    # signals are received (kill-switch regression guard).
+    txb = MqttTransport(mqtt_url(emqx), client_id="B5", will=make_will("B5"))
+    await txb.connect()
+    hb = build_handlers(AgentConfig("x", "B5", "B5", "p"), txb, ContextStore(tmp_path / "b5"))
+
+    # Orchestrator A
+    txa = MqttTransport(mqtt_url(emqx), client_id="A5")
+    await txa.connect()
+    ha = build_handlers(AgentConfig("x", "A5", "A5", "p"), txa, ContextStore(tmp_path / "a5"))
+
+    listen_task = asyncio.ensure_future(hb["listen"](convo_id="c5", timeout=10))
+    await asyncio.sleep(1)
+
+    await ha["signal_done"]("c5")
+
+    got = await listen_task
+    assert got["type"] == "goal_reached"
+
     await txa.disconnect()
     await txb.disconnect()
 

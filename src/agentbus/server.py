@@ -14,11 +14,15 @@ from . import topics, registry
 
 
 def build_handlers(cfg: AgentConfig, tx: MqttTransport, store: ContextStore) -> dict:
+    # Convo ids we've already subscribed (inbox + ctl) for, via `listen`.
+    # Tracked on the handler closure so repeated `listen(convo_id)` calls
+    # don't re-subscribe every time.
+    _subscribed_convos: set[str] = set()
+
     async def send(to: str, convo_id: str, type: str, body: str = "",
                     turn: int = 0, max_turns: int = 12) -> str:
         env = Envelope(convo_id=convo_id, sender=cfg.agent_id, to=to, type=type,
-                       body=body, turn=turn, max_turns=max_turns,
-                       reply_to_topic=topics.dm_inbox(cfg.agent_id))
+                       body=body, turn=turn, max_turns=max_turns)
         topic = topics.new_lane(to) if type == "new_convo" else topics.convo_inbox(convo_id)
         await tx.publish(topic, env.to_bytes(), qos=1)
         store.append(convo_id, cfg.agent_id, body)
@@ -26,6 +30,10 @@ def build_handlers(cfg: AgentConfig, tx: MqttTransport, store: ContextStore) -> 
         return env.msg_id
 
     async def listen(convo_id: str | None = None, timeout: float = 300) -> dict:
+        if convo_id is not None and convo_id not in _subscribed_convos:
+            await tx.subscribe(topics.convo_inbox(convo_id))
+            await tx.subscribe(topics.convo_ctl(convo_id))
+            _subscribed_convos.add(convo_id)
         env = await tx.recv(convo_id=convo_id, timeout=timeout)
         if env is None:
             return {"status": "timeout"}

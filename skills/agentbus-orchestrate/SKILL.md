@@ -26,8 +26,10 @@ The control topic `agentbus/convo/<id>/ctl` is where `signal_done` and `stop` ar
 
 ## Worker subscription requirement (critical)
 
-When a worker session runs, it must subscribe to BOTH:
+Calling the `listen(convo_id)` tool now auto-subscribes, on first use for that convo, to BOTH:
 - `agentbus/convo/<id>/inbox` — for task messages (`new_convo`, `continue`)
 - `agentbus/convo/<id>/ctl` — for control signals (`goal_reached`, `stop`)
 
-Signals are published RETAINED to the ctl topic so a late subscriber still sees the latest control state. Without subscribing to both topics, the worker will miss control signals and never terminate properly.
+So the worker just loops on `listen(convo_id)` — no manual subscribe needed.
+
+Signals are published RETAINED to the ctl topic so a late subscriber still sees the latest control state (retained delivery still applies regardless of when the subscribe happens).
