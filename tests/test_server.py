@@ -68,3 +68,35 @@ async def test_send_writes_audit_log_without_body(emqx, tmp_path, monkeypatch):
     assert record["type"] == "continue"
     assert "body" not in record
     assert secret_body not in audit_path.read_text()
+
+
+@pytest.mark.asyncio
+async def test_send_survives_broken_audit_sink(emqx, tmp_path, monkeypatch):
+    # Point AGENTBUS_AUDIT_LOG at a path whose parent is an existing *file*,
+    # not a directory, so mkdir(parents=True) inside audit() cannot succeed.
+    blocker_file = tmp_path / "not_a_dir"
+    blocker_file.write_text("i am a file, not a directory")
+    broken_audit_path = blocker_file / "sub" / "audit.log"
+    monkeypatch.setenv("AGENTBUS_AUDIT_LOG", str(broken_audit_path))
+
+    txb = MqttTransport(mqtt_url(emqx), client_id="B3", will=make_will("B3"))
+    await txb.connect()
+    from agentbus import topics
+    await txb.subscribe(topics.convo_inbox("c3"))
+
+    txa = MqttTransport(mqtt_url(emqx), client_id="A3")
+    await txa.connect()
+    ha = build_handlers(AgentConfig("x", "A3", "A3", "p"), txa, ContextStore(tmp_path / "a3"))
+
+    # Should not raise despite the audit sink being unwritable; message path
+    # must still succeed and return a normal msg_id.
+    mid = await ha["send"](to="B3", convo_id="c3", type="continue", body="ping", turn=1)
+    assert isinstance(mid, str) and mid
+
+    got = await txb.recv(convo_id="c3", timeout=10)
+    assert got is not None and got.body == "ping"
+
+    await txa.disconnect()
+    await txb.disconnect()
+
+    assert not broken_audit_path.exists()
