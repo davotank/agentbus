@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+from typing import AsyncIterator, Callable
+
 from mcp.server.fastmcp import FastMCP
 
 from .audit import audit
@@ -51,8 +54,39 @@ def build_handlers(cfg: AgentConfig, tx: MqttTransport, store: ContextStore) -> 
             "listen": listen, "signal_done": signal_done, "stop": stop}
 
 
-def build_server(cfg: AgentConfig, tx: MqttTransport, store: ContextStore) -> FastMCP:
-    mcp = FastMCP("agentbus")
+def mqtt_lifespan(
+    tx: MqttTransport,
+) -> Callable[[FastMCP], "AsyncIterator[None]"]:
+    """Build a FastMCP `lifespan` callable that connects `tx` on server
+    startup and disconnects it on shutdown.
+
+    This MUST be used instead of connecting the transport before calling
+    `FastMCP.run()`: `run()` starts its own event loop (via `anyio.run`), and
+    a transport connected on a different loop would have its background
+    reader task and `recv()` futures bound to that other loop, causing
+    "future attached to a different loop" errors on the first tool call.
+    Wiring the connect/disconnect through `lifespan=` guarantees they happen
+    inside the same loop FastMCP serves on.
+    """
+
+    @asynccontextmanager
+    async def _lifespan(app: FastMCP):
+        await tx.connect()
+        try:
+            yield None
+        finally:
+            await tx.disconnect()
+
+    return _lifespan
+
+
+def build_server(
+    cfg: AgentConfig,
+    tx: MqttTransport,
+    store: ContextStore,
+    lifespan: Callable[[FastMCP], "AsyncIterator[None]"] | None = None,
+) -> FastMCP:
+    mcp = FastMCP("agentbus", lifespan=lifespan)
     h = build_handlers(cfg, tx, store)
 
     @mcp.tool()
