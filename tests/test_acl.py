@@ -25,6 +25,17 @@ signals -- no sleeps/timing heuristics):
      directly rather than raising, so we assert on that returned list.
      We also confirm no message is actually delivered end-to-end as a
      second, independent signal.
+
+TestDenyAllRuleNonVacuous runs against a SEPARATE broker (`emqx_acl_permissive`,
+authorization.no_match = ALLOW) to prove provision-agent.sh's Step-2 explicit
+deny-all rule on agentbus/# is load-bearing. On the ordinary `emqx_acl`
+broker (no_match = deny) above, denial on agentbus/# is VACUOUS evidence for
+Step 2 -- the fixture's own no_match=deny default denies anything not
+explicitly allowed, with or without Step 2. Verified by manually removing
+Step 2 from provision-agent.sh and re-running: TestDenyAllRuleNonVacuous's
+two denial tests failed (SUBACK granted, message delivered) while its
+contrasting non-agentbus-topic test kept passing; restoring Step 2 made all
+three pass again.
 """
 import asyncio
 import subprocess
@@ -53,6 +64,17 @@ def _provision(emqx_acl, agent: str) -> str:
 def provisioned(emqx_acl):
     password = _provision(emqx_acl, AGENT)
     return {**emqx_acl, "agent": AGENT, "password": password}
+
+
+@pytest.fixture(scope="module")
+def provisioned_permissive(emqx_acl_permissive):
+    # Same real script, but against the no_match=ALLOW broker. Because that
+    # broker allows anything not explicitly denied, any denial we observe on
+    # agentbus/# is attributable ONLY to provision-agent.sh's Step-2
+    # all-users deny rule (not to a fixture default). See
+    # TestDenyAllRuleNonVacuous.
+    password = _provision(emqx_acl_permissive, AGENT)
+    return {**emqx_acl_permissive, "agent": AGENT, "password": password}
 
 
 async def _connect(host, port, **kwargs):
@@ -188,3 +210,90 @@ class TestOwnTopicsAllowed:
 
         await asyncio.gather(subscriber(), publisher())
         assert received == [b"hello-convo"]
+
+
+class TestDenyAllRuleNonVacuous:
+    """Proves provision-agent.sh's Step-2 explicit deny-all rule on
+    agentbus/# actually does something, using the `emqx_acl_permissive`
+    broker (authorization.no_match = ALLOW -- see the fixture docstring in
+    tests/conftest.py).
+
+    On the ordinary `emqx_acl` broker (no_match = deny), a denial on
+    agentbus/# proves nothing about Step-2: the fixture's global default
+    denies anything not explicitly allowed, with or without Step-2 present.
+    A reviewer confirmed this by deleting Step-2 from provision-agent.sh and
+    re-running the whole suite -- it still passed.
+
+    Here, because no_match = ALLOW, the ONLY thing that can produce a
+    denial on agentbus/# is Step-2's explicit `{"topic": "agentbus/#",
+    "permission": "deny", "action": "all"}` rule. So a passing denial test
+    on THIS broker is pinned to Step-2, not to the fixture default -- if
+    Step-2 is removed, mis-shaped, or never sent, this test fails.
+    """
+
+    async def test_bare_wildcard_subscribe_denied_by_step2_only(self, provisioned_permissive):
+        # agentbus/# (bare, not one of the more specific per-agent allow
+        # patterns like agentbus/registry/#, agentbus/dm/.../..., or
+        # agentbus/convo/+/...) is covered by nothing in Step 3's
+        # per-agent allow rules. On a no_match=allow broker, this
+        # subscription would be GRANTED unless Step 2's deny-all rule is
+        # present and correctly shaped.
+        async with aiomqtt.Client(
+            provisioned_permissive["host"], provisioned_permissive["port"],
+            username=provisioned_permissive["agent"], password=provisioned_permissive["password"],
+            timeout=5,
+        ) as c:
+            reason_codes = await c.subscribe("agentbus/#")
+            assert all("Granted" not in str(rc) for rc in reason_codes), reason_codes
+
+    async def test_no_message_delivered_on_bare_wildcard_denied_by_step2_only(self, provisioned_permissive):
+        # Second, independent signal (mirrors
+        # test_no_message_delivered_on_denied_peer_inbox): even if SUBACK
+        # parsing above were ambiguous, no message published under
+        # agentbus/# by an authorized publisher should ever reach a
+        # subscriber denied by Step 2's deny-all rule.
+        topic = "agentbus/registry/some-other-agent"
+        received = []
+
+        async def subscriber():
+            async with aiomqtt.Client(
+                provisioned_permissive["host"], provisioned_permissive["port"],
+                username=provisioned_permissive["agent"], password=provisioned_permissive["password"],
+                timeout=5,
+            ) as c:
+                await c.subscribe("agentbus/#")
+                try:
+                    async with asyncio.timeout(3):
+                        async for msg in c.messages:
+                            received.append(msg.payload)
+                            break
+                except TimeoutError:
+                    pass
+
+        async def publisher():
+            await asyncio.sleep(1)
+            peer_password = _provision(provisioned_permissive, PEER)
+            async with aiomqtt.Client(
+                provisioned_permissive["host"], provisioned_permissive["port"],
+                username=PEER, password=peer_password, timeout=5,
+            ) as c:
+                await c.publish(topic, payload=b"should-not-be-seen-via-bare-wildcard")
+
+        await asyncio.gather(subscriber(), publisher())
+        assert received == [], "agentbus/# subscriber must never receive messages when denied by Step 2"
+
+    async def test_non_agentbus_topic_allowed_proving_no_match_is_allow(self, provisioned_permissive):
+        # Contrasting control: on THIS broker, a topic entirely outside the
+        # agentbus/ namespace is not covered by Step 2's deny-all rule (which
+        # only targets agentbus/#) nor by any per-agent allow rule. Since
+        # no_match=allow, it must be GRANTED. This proves the broker's
+        # no_match=allow setting is genuinely in effect -- i.e. the
+        # agentbus/# denial above is not just a broken/misconfigured broker
+        # denying everything indiscriminately.
+        async with aiomqtt.Client(
+            provisioned_permissive["host"], provisioned_permissive["port"],
+            username=provisioned_permissive["agent"], password=provisioned_permissive["password"],
+            timeout=5,
+        ) as c:
+            reason_codes = await c.subscribe("other/topic")
+            assert any("Granted" in str(rc) for rc in reason_codes), reason_codes
