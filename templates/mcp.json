@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "agentbus": {
+      "command": "uvx",
+      "args": ["agentbus-mcp"],
+      "env": {
+        "AGENTBUS_BROKER": "mqtts://broker.example.com:8883",
+        "AGENTBUS_ID": "<agent-id>",
+        "AGENTBUS_USERNAME": "<agent-id>",
+        "AGENTBUS_PASSWORD": "${AGENTBUS_PASSWORD}"
+      }
+    }
+  }
+}
