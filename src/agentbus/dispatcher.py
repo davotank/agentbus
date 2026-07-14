@@ -3,6 +3,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import pathlib
+import shutil
 from typing import Awaitable, Callable
 
 from .config import AgentConfig
@@ -26,12 +29,16 @@ def _claim_payload(convo_id: str) -> bytes:
     return json.dumps({"status": "claimed", "convo": convo_id, "ts": now_iso()}).encode()
 
 
-def _failed_claim_payload(convo_id: str) -> bytes:
+def _failed_claim_payload(convo_id: str, reason: str = "") -> bytes:
     # "failed" is deliberately NOT in _CLAIMED_STATUSES, so a retained publish
     # of this payload makes `_already_claimed` return False for this convo --
     # i.e. it retracts the claim rather than merely clearing it, leaving an
-    # audit trail of the failed launch attempt in the retained message.
-    return json.dumps({"status": "failed", "convo": convo_id, "ts": now_iso()}).encode()
+    # audit trail of the failed launch attempt in the retained message. The
+    # `reason` is included so the failure can be diagnosed by reading the
+    # retained presence topic, without needing the worker host's logs.
+    return json.dumps(
+        {"status": "failed", "convo": convo_id, "reason": reason[:300], "ts": now_iso()}
+    ).encode()
 
 
 def _already_claimed(tx: MqttTransport, convo_id: str) -> bool:
@@ -106,7 +113,7 @@ async def run_dispatcher(
                 try:
                     await tx.publish(
                         topics.convo_presence(env.convo_id),
-                        _failed_claim_payload(env.convo_id),
+                        _failed_claim_payload(env.convo_id, reason=f"{type(e).__name__}: {e}"),
                         qos=1,
                         retain=True,
                     )
@@ -121,6 +128,29 @@ async def run_dispatcher(
                     pass  # logging must never crash the dispatcher
 
 
+def _resolve_claude_bin() -> str:
+    # An explicit absolute path wins. Set AGENTBUS_CLAUDE_BIN on hosts where the
+    # dispatcher's PATH does not include the claude install dir -- common under
+    # Windows Task Scheduler / systemd services, whose PATH differs from an
+    # interactive shell's (e.g. C:\Users\<you>\.local\bin\claude.exe is on the
+    # user's interactive PATH but not the service's).
+    explicit = os.environ.get("AGENTBUS_CLAUDE_BIN")
+    if explicit:
+        if not pathlib.Path(explicit).exists():
+            raise RuntimeError(
+                f"AGENTBUS_CLAUDE_BIN={explicit!r} does not exist"
+            )
+        return explicit
+    found = shutil.which("claude")
+    if found:
+        return found
+    raise RuntimeError(
+        "`claude` not found on the dispatcher's PATH; set AGENTBUS_CLAUDE_BIN to "
+        "its absolute path in ~/.agentbus/agent.env "
+        "(e.g. C:\\Users\\<you>\\.local\\bin\\claude.exe)"
+    )
+
+
 async def default_launcher(env: Envelope) -> None:
     seed = (
         f"You are an agentbus worker cold-starting for convo {env.convo_id}. "
@@ -129,4 +159,4 @@ async def default_launcher(env: Envelope) -> None:
         f"Then enter the listen({env.convo_id!r}) loop and handle this first task:\n\n"
         f"{env.body}"
     )
-    await asyncio.create_subprocess_exec("claude", "-p", seed)
+    await asyncio.create_subprocess_exec(_resolve_claude_bin(), "-p", seed)
