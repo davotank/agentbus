@@ -1,7 +1,7 @@
 # AgentBus — Design Spec
 
 **Date:** 2026-07-08
-**Author:** David (Acme) + Claude
+**Author:** David + Claude
 **Status:** Approved design — ready for implementation planning
 
 ---
@@ -130,7 +130,7 @@ follow-up.
   "reply_to_topic": "agentbus/dm/laptop-orch/inbox",
   "ts": "2026-07-08T13:00:00Z",
   "body": "…the full required prompt…",
-  "meta": { "repo": "myrepo", "cwd": "/home/user/RiderProjects/myrepo" }
+  "meta": { "repo": "myrepo", "cwd": "/home/user/projects/myrepo" }
 }
 ```
 
