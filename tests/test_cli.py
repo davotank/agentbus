@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from agentbus.cli import main
+from agentbus.cli import main, mcp_server_main
 
 
 def test_setup_dry_run(capsys, tmp_path):
@@ -10,6 +10,24 @@ def test_setup_dry_run(capsys, tmp_path):
                "--role", "worker", "--dry-run", "--config", str(tmp_path / "c.json")])
     out = capsys.readouterr().out
     assert rc == 0 and "agentbus" in out and "mini-hermes" in out
+
+
+def test_mcp_server_main_routes_to_mcp_server_subcommand(monkeypatch):
+    """
+    `agentbus-mcp` (the console script uvx/uv tool install expects, since the
+    package is named agentbus-mcp) must delegate to `main(["mcp-server"])`.
+    We don't want to actually start a broker/stdio server here, so we spy on
+    `main` instead of calling through.
+    """
+    calls = []
+    monkeypatch.setattr("agentbus.cli.main", lambda argv=None: calls.append(argv) or 0)
+
+    import agentbus.cli as cli_module
+
+    rc = cli_module.mcp_server_main()
+
+    assert rc == 0
+    assert calls == [["mcp-server"]]
 
 
 @pytest.mark.asyncio

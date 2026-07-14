@@ -12,12 +12,16 @@ ssm = ["boto3>=1.34"]
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]
 [project.scripts]
 agentbus = "agentbus.cli:main"
+agentbus-mcp = "agentbus.cli:mcp_server_main"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agentbus"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills" = "agentbus/_bundled_skills"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

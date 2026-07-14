@@ -10,6 +10,7 @@ import sys
 from .config import AgentConfig
 from .installer.config_merge import merge_agentbus_block
 from .installer.services import render
+from .installer.skills import install_skills
 
 # Windows' default ProactorEventLoop has no add_reader/add_writer, which
 # aiomqtt/paho require for their socket loop -- on a stock Windows install every
@@ -27,13 +28,19 @@ def _cmd_setup(a) -> int:
     merged = merge_agentbus_block(existing, a.broker, a.id, a.id)
     kind = {"Darwin": "launchd", "Linux": "systemd", "Windows": "taskscheduler"}[platform.system()]
     svc = render(kind, a.id, sys.executable, ["-m", "agentbus.cli", "dispatch"]) if a.role == "worker" else ""
+    skills_dest = pathlib.Path.home() / ".claude" / "skills"
     if a.dry_run:
         print(json.dumps(merged, indent=2))
         print("---SERVICE---")
         print(svc)
+        print("---SKILLS---")
+        would_install = install_skills(skills_dest, dry_run=True)
+        print(f"would install skills {would_install} -> {skills_dest}")
         return 0
     cfg_path.write_text(json.dumps(merged, indent=2))
     print(f"wrote {cfg_path}")
+    installed = install_skills(skills_dest)
+    print(f"installed skills {installed} -> {skills_dest}")
     return 0
 
 
@@ -231,6 +238,20 @@ def main(argv: list[str] | None = None) -> int:
 
     a = p.parse_args(argv)
     return a.fn(a)
+
+
+def mcp_server_main() -> int:
+    """Zero-arg entry point for the `agentbus-mcp` console script.
+
+    uvx/uv tool installs and `.mcp.json` launcher configs invoke the package
+    by its distribution name (`agentbus-mcp`), but the only console script
+    historically shipped was `agentbus` (see [project.scripts] in
+    pyproject.toml). `uvx agentbus-mcp` therefore failed with "An executable
+    named `agentbus-mcp` is not provided by package `agentbus-mcp`". This
+    wrapper gives the package an `agentbus-mcp` executable that goes straight
+    to the `mcp-server` subcommand (which self-loads ~/.agentbus/agent.env).
+    """
+    return main(["mcp-server"])
 
 
 if __name__ == "__main__":
