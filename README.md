@@ -84,6 +84,23 @@ The password is **never** written into `.mcp.json`/`~/.claude.json` — only the
 reference is, and the MCP subprocess reads the real value from the environment or keyring at
 startup.
 
+### Verify a host: `agentbus doctor`
+
+Once a host has `AGENTBUS_BROKER`/`AGENTBUS_ID`/credentials in place (env vars or an
+`--env-file`), run:
+
+```bash
+agentbus doctor
+```
+
+This does one live end-to-end connect — TLS handshake, authentication, and registry
+discovery — and prints a clear pass/fail instead of an opaque error the first time an MCP
+client tries to start the server. On success it prints `✓ TLS + connection OK`,
+`✓ authenticated as <id>`, and the list of currently online agents. On failure it maps the
+underlying error (TLS cert rejection, bad credentials/ACLs, unreachable host) to an
+actionable hint and exits `1`; the whole check is bounded (15s connect timeout) so it can't
+hang. See `_cmd_doctor` in `src/agentbus/cli.py`.
+
 ### TLS (`mqtts://`)
 
 When `AGENTBUS_BROKER` uses `mqtts://`, the transport (`src/agentbus/transport.py`) verifies the

@@ -39,6 +39,132 @@ def _cmd_dispatch(a) -> int:
     return 0
 
 
+def _cmd_doctor(a) -> int:
+    from .env_file import load_env_file
+
+    load_env_file(getattr(a, "env_file", None))
+    cfg = AgentConfig.from_env()
+
+    tls_on = cfg.broker.startswith("mqtts://")
+    print(f"broker:  {cfg.broker}")
+    print(f"agent:   {cfg.agent_id}")
+    print(f"tls:     {'on' if tls_on else 'off'}")
+    if tls_on:
+        print(f"  ca_file:      {cfg.ca_file or '(system default)'}")
+        print(f"  tls_insecure: {cfg.tls_insecure}")
+
+    try:
+        online = asyncio.run(_doctor_probe(cfg))
+    except Exception as exc:  # noqa: BLE001 - this IS the catch-all diagnostic path
+        _print_doctor_failure(exc)
+        return 1
+
+    print(f"✓ TLS + connection OK" if tls_on else "✓ connection OK")
+    print(f"✓ authenticated as {cfg.agent_id}")
+    ids = sorted(p.get("agent", "?") for p in online)
+    print(f"online agents: {ids}")
+    return 0
+
+
+async def _doctor_probe(cfg: AgentConfig) -> list[dict]:
+    from . import registry
+    from .transport import MqttTransport
+
+    tx = MqttTransport(
+        cfg.broker,
+        cfg.agent_id,
+        cfg.username,
+        cfg.password,
+        will=registry.make_will(cfg.agent_id),
+        ca_file=cfg.ca_file,
+        tls_insecure=cfg.tls_insecure,
+    )
+    await asyncio.wait_for(tx.connect(), timeout=15)
+    try:
+        await registry.announce_online(tx, cfg.agent_id, ["doctor"])
+        return await registry.discover(tx, timeout=3.0)
+    finally:
+        await tx.disconnect()
+
+
+def _print_doctor_failure(exc: Exception) -> None:
+    import aiomqtt
+
+    # Verified against the installed aiomqtt 2.5.1 + paho-mqtt 2.x by
+    # actually connecting to live EMQX containers in three failure modes:
+    #
+    # 1. Bad credentials / not-authorized CONNACK: aiomqtt's `_on_connect`
+    #    callback sets `self._connected.set_exception(MqttConnectError(reason_code))`
+    #    (aiomqtt/client.py). `MqttConnectError` is a subclass of
+    #    `MqttCodeError` and carries the CONNACK reason on `.rc`. paho-mqtt
+    #    2.x normalizes reason codes for BOTH legacy MQTTv3.1.1 int codes
+    #    (4 = bad username/password, 5 = not authorised) and MQTTv5 codes
+    #    (134 = "Bad user name or password", 135 = "Not authorized", 133 =
+    #    "Client identifier not valid") into a `ReasonCode` object whose
+    #    `.value` is always the MQTTv5-style number -- confirmed empirically:
+    #    connecting with a wrong password to an EMQX broker configured with
+    #    a built_in_database authenticator raised
+    #    `MqttConnectError()` with `exc.rc.value == 135` ("Not authorized").
+    #
+    # 2. TLS cert failure / connection-refused / DNS failure: these do NOT
+    #    surface as `ssl.SSLError`/`OSError` to our caller. aiomqtt's
+    #    `__aenter__` catches `(OSError, mqtt.WebsocketConnectionError)`
+    #    around the blocking `Client.connect()` call and re-raises as a
+    #    plain `MqttError(str(exc))` (`aiomqtt/client.py`, "Convert all
+    #    possible paho-mqtt Client.connect exceptions to our MqttError") --
+    #    the original exception type/traceback is discarded, only its
+    #    string survives. Confirmed empirically against live EMQX:
+    #      - untrusted cert, no ca_file:
+    #        MqttError('[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify
+    #        failed: self-signed certificate in certificate chain ...')
+    #      - dead port (connection refused):
+    #        MqttError('[Errno 61] Connection refused')
+    #      - unresolvable host (DNS failure):
+    #        MqttError('[Errno 8] nodename nor servname provided, or not
+    #        known')
+    #    So these can only be told apart by inspecting the message text.
+    _AUTH_RC = {4, 5, 133, 134, 135}
+
+    if isinstance(exc, aiomqtt.MqttCodeError):
+        rc = exc.rc
+        rc_value = getattr(rc, "value", rc)
+        if rc_value in _AUTH_RC:
+            print(f"✗ broker rejected the connection ({exc})")
+            print(
+                "  hint: Broker rejected credentials -- check "
+                "AGENTBUS_USERNAME/PASSWORD and that the user exists + has ACLs."
+            )
+            return
+        print(f"✗ connection refused by broker ({exc})")
+        return
+
+    if isinstance(exc, aiomqtt.MqttError):
+        low = str(exc).lower()
+        if "ssl" in low or "certificate" in low:
+            print(f"✗ TLS handshake failed ({exc})")
+            print(
+                "  hint: TLS cert not trusted -- if the broker uses a private CA "
+                "set AGENTBUS_CA_FILE, or AGENTBUS_TLS_INSECURE=1 for a test."
+            )
+            return
+        print(f"✗ could not reach broker ({exc})")
+        print(
+            "  hint: Can't reach the broker -- check AGENTBUS_BROKER host/port "
+            "and network/VPN."
+        )
+        return
+
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        print(f"✗ timed out connecting to broker ({exc})")
+        print(
+            "  hint: Can't reach the broker -- check AGENTBUS_BROKER host/port "
+            "and network/VPN."
+        )
+        return
+
+    print(f"✗ {type(exc).__name__}: {exc}")
+
+
 def _cmd_mcp_server(a) -> int:
     from .transport import MqttTransport
     from .registry import make_will
@@ -89,6 +215,10 @@ def main(argv: list[str] | None = None) -> int:
     m = sub.add_parser("mcp-server")
     m.add_argument("--env-file", default=None, help="env file to load (default ~/.agentbus/agent.env)")
     m.set_defaults(fn=_cmd_mcp_server)
+
+    doc = sub.add_parser("doctor", help="validate this host's broker connection end-to-end")
+    doc.add_argument("--env-file", default=None, help="env file to load (default ~/.agentbus/agent.env)")
+    doc.set_defaults(fn=_cmd_doctor)
 
     a = p.parse_args(argv)
     return a.fn(a)
