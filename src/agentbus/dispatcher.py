@@ -53,6 +53,8 @@ async def run_dispatcher(
         password=cfg.password,
         will=make_will(cfg.agent_id),
         persistent=True,
+        ca_file=cfg.ca_file,
+        tls_insecure=cfg.tls_insecure,
     )
     # In-process claim set. This is the primary guard against double-spawn
     # within a single dispatcher run: publishing our own retained claim only

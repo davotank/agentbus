@@ -84,6 +84,24 @@ The password is **never** written into `.mcp.json`/`~/.claude.json` — only the
 reference is, and the MCP subprocess reads the real value from the environment or keyring at
 startup.
 
+### TLS (`mqtts://`)
+
+When `AGENTBUS_BROKER` uses `mqtts://`, the transport (`src/agentbus/transport.py`) verifies the
+broker's certificate against the system trust store by default. Two optional env vars (read by
+`AgentConfig.from_env`, see `src/agentbus/config.py`) adjust that:
+
+- `AGENTBUS_CA_FILE` — path to a CA bundle to trust, for brokers whose certificate is signed by a
+  private/internal CA that isn't in the system trust store. Wired through to both `agentbus
+  mcp-server` and `agentbus dispatch`.
+- `AGENTBUS_TLS_INSECURE` — truthy (`1`/`true`/`yes`, case-insensitive) disables certificate
+  verification entirely (no hostname check, no chain validation). Emits a `logging.warning` on
+  every connect. Intended for local/dev testing only — never set this in production.
+
+See `tests/test_tls.py` for an end-to-end smoke test that generates a throwaway CA/cert, starts a
+real EMQX TLS listener, and asserts: (1) `ca_file` connects and round-trips a message, (2) the
+default system trust store rejects the private cert (proving verification is real), and (3)
+`tls_insecure` bypasses verification and still round-trips.
+
 ## The worker listen loop
 
 A worker's session, once launched (by the dispatcher's `default_launcher`, or manually), must:

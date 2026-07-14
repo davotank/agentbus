@@ -48,7 +48,15 @@ def _cmd_mcp_server(a) -> int:
 
     load_env_file(getattr(a, "env_file", None))
     cfg = AgentConfig.from_env()
-    tx = MqttTransport(cfg.broker, cfg.agent_id, cfg.username, cfg.password, will=make_will(cfg.agent_id))
+    tx = MqttTransport(
+        cfg.broker,
+        cfg.agent_id,
+        cfg.username,
+        cfg.password,
+        will=make_will(cfg.agent_id),
+        ca_file=cfg.ca_file,
+        tls_insecure=cfg.tls_insecure,
+    )
     store = ContextStore(pathlib.Path.home() / ".agentbus" / "convos")
     # C2: do NOT connect `tx` here. Connecting on this (the CLI's) event loop
     # and then calling `.run()` -- which starts its OWN event loop via

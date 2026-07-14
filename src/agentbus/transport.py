@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import ssl
 from collections import deque
@@ -13,6 +14,8 @@ import aiomqtt
 from .envelope import Envelope
 
 _PRESENCE_RE = re.compile(r"^agentbus/convo/[^/]+/presence$")
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -37,6 +40,8 @@ class MqttTransport:
         will: Will | None = None,
         tls: bool = False,
         persistent: bool = False,
+        ca_file: str | None = None,
+        tls_insecure: bool = False,
     ):
         # url like mqtt://host:port or mqtts://host:port
         proto, rest = url.split("://", 1)
@@ -45,6 +50,8 @@ class MqttTransport:
         self._client_id, self._username, self._password = client_id, username, password
         self._will, self._tls = will, tls or proto == "mqtts"
         self._persistent = persistent
+        self._ca_file = ca_file
+        self._tls_insecure = tls_insecure
         self._client: aiomqtt.Client | None = None
         self._queue: asyncio.Queue[Envelope] = asyncio.Queue()
         # Envelopes pulled off `_queue` that didn't match the requested convo_id
@@ -64,7 +71,19 @@ class MqttTransport:
                 qos=self._will.qos,
                 retain=self._will.retain,
             )
-        tls_ctx = ssl.create_default_context() if self._tls else None
+        tls_ctx = None
+        if self._tls:
+            if self._tls_insecure:
+                tls_ctx = ssl.create_default_context()
+                tls_ctx.check_hostname = False
+                tls_ctx.verify_mode = ssl.CERT_NONE
+                logging.warning(
+                    "AGENTBUS_TLS_INSECURE: TLS certificate verification DISABLED"
+                )
+            elif self._ca_file:
+                tls_ctx = ssl.create_default_context(cafile=self._ca_file)
+            else:
+                tls_ctx = ssl.create_default_context()
         self._client = aiomqtt.Client(
             hostname=self._host,
             port=self._port,
