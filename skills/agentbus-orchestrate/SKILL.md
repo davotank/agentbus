@@ -18,6 +18,14 @@ description: Drive a bounded A<->B loop over agentbus. Use when the user asks to
    `new_convo` (the worker rehydrates context from disk).
 5. Kill anytime: `stop(convo_id)` or `mosquitto_pub -t agentbus/convo/<id>/ctl -m '{"type":"stop"}'`.
 
+## Message types (you never pick MQTT topics — `send` routes for you)
+
+- `new_convo` — **start** a fresh conversation with a peer. Goes to that peer's dispatcher, which cold-starts a worker. Use ONCE to begin.
+- `continue` — send the next turn **within** an existing convo you're driving.
+- `reply` — what a **worker** sends back with its result (workers use this, not `new_convo`).
+
+Common mistake: using `new_convo` to answer inside a conversation. That opens a *second* conversation instead of replying. To stay in the current convo, use `continue` (orchestrator) or `reply` (worker) with the same `convo_id`.
+
 ## Control channel
 
 You (A) own the goal decision and the turn counter. Never run unbounded.
