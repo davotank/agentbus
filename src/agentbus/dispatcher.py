@@ -6,6 +6,8 @@ import logging
 import os
 import pathlib
 import shutil
+import subprocess
+import sys
 from typing import Awaitable, Callable
 
 from .config import AgentConfig
@@ -159,4 +161,14 @@ async def default_launcher(env: Envelope) -> None:
         f"Then enter the listen({env.convo_id!r}) loop and handle this first task:\n\n"
         f"{env.body}"
     )
-    await asyncio.create_subprocess_exec(_resolve_claude_bin(), "-p", seed)
+    exe = _resolve_claude_bin()
+    if sys.platform == "win32":
+        # On Windows the dispatcher runs on a SelectorEventLoop (forced in
+        # cli.py so aiomqtt can connect), and that loop cannot spawn asyncio
+        # subprocesses -- create_subprocess_exec would raise NotImplementedError.
+        # subprocess.Popen is loop-independent and fire-and-forget like the
+        # async spawn. A spawn failure (e.g. missing exe) still raises here and
+        # is handled by run_dispatcher's launcher try/except (claim retraction).
+        subprocess.Popen([exe, "-p", seed])
+    else:
+        await asyncio.create_subprocess_exec(exe, "-p", seed)

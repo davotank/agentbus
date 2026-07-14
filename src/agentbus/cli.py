@@ -11,6 +11,15 @@ from .config import AgentConfig
 from .installer.config_merge import merge_agentbus_block
 from .installer.services import render
 
+# Windows' default ProactorEventLoop has no add_reader/add_writer, which
+# aiomqtt/paho require for their socket loop -- on a stock Windows install every
+# broker connect (doctor, dispatch, mcp-server) would hang until timeout. Force
+# the selector loop policy before any asyncio.run()/anyio.run() in this process.
+# NOTE: the selector loop cannot spawn asyncio subprocesses, so the dispatcher's
+# launcher uses subprocess.Popen on Windows (see dispatcher.default_launcher).
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
 
 def _cmd_setup(a) -> int:
     cfg_path = pathlib.Path(a.config)
