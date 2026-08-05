@@ -80,6 +80,7 @@ curl -fsS -X POST "${EMQX_ADMIN_URL}/api/v5/authorization/sources/built_in_datab
     {\"topic\":\"agentbus/dm/${AGENT}/new\",\"permission\":\"allow\",\"action\":\"subscribe\"},
     {\"topic\":\"agentbus/dm/${AGENT}/inbox\",\"permission\":\"allow\",\"action\":\"subscribe\"},
     {\"topic\":\"agentbus/dm/+/new\",\"permission\":\"allow\",\"action\":\"publish\"},
+    {\"topic\":\"agentbus/dm/+/inbox\",\"permission\":\"allow\",\"action\":\"publish\"},
     {\"topic\":\"agentbus/convo/+/inbox\",\"permission\":\"allow\",\"action\":\"all\"},
     {\"topic\":\"agentbus/convo/+/presence\",\"permission\":\"allow\",\"action\":\"all\"},
     {\"topic\":\"agentbus/convo/+/ctl\",\"permission\":\"allow\",\"action\":\"all\"}

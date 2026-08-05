@@ -67,6 +67,21 @@ def provisioned(emqx_acl):
 
 
 @pytest.fixture(scope="module")
+def provisioned_peer(emqx_acl):
+    # PEER provisioned once per module on the `emqx_acl` broker and shared
+    # (module-scoped, cached regardless of request order) by every test that
+    # needs a second, independently-provisioned agent on this broker.
+    # provision-agent.sh's per-agent user-creation step is NOT idempotent
+    # (a second POST for the same username 409s -- unlike the source
+    # bootstrap step, which does tolerate duplicates), so PEER must only be
+    # provisioned once per broker; calling scripts/provision-agent.sh for
+    # PEER a second time here would fail the subprocess assertion in
+    # _provision.
+    password = _provision(emqx_acl, PEER)
+    return {**emqx_acl, "agent": PEER, "password": password}
+
+
+@pytest.fixture(scope="module")
 def provisioned_permissive(emqx_acl_permissive):
     # Same real script, but against the no_match=ALLOW broker. Because that
     # broker allows anything not explicitly denied, any denial we observe on
@@ -116,7 +131,7 @@ class TestPeerInboxDenied:
             # one reports a failure reason (observed: "Unspecified error").
             assert all("Granted" not in str(rc) for rc in reason_codes), reason_codes
 
-    async def test_no_message_delivered_on_denied_peer_inbox(self, provisioned):
+    async def test_no_message_delivered_on_denied_peer_inbox(self, provisioned, provisioned_peer):
         # Second, independent confirmation: even if SUBACK parsing above
         # were ambiguous, no message published to the peer's inbox by an
         # authorized publisher should ever reach our denied subscriber.
@@ -141,15 +156,56 @@ class TestPeerInboxDenied:
         async def publisher():
             # Give the subscriber a moment to (attempt to) subscribe first.
             await asyncio.sleep(1)
-            peer_password = _provision(provisioned, PEER)
             async with aiomqtt.Client(
                 provisioned["host"], provisioned["port"],
-                username=PEER, password=peer_password, timeout=5,
+                username=provisioned_peer["agent"], password=provisioned_peer["password"], timeout=5,
             ) as c:
                 await c.publish(topic, payload=b"secret-for-peer-only")
 
         await asyncio.gather(subscriber(), publisher())
         assert received == [], "denied subscriber must never receive peer inbox messages"
+
+
+class TestPublishToPeerInboxAllowed:
+    """Assertion: the provisioned agent CAN publish into a peer's personal
+    inbox (agentbus/dm/<peer>/inbox) -- the poll model's direct-message
+    delivery path. This is the mirror image of TestPeerInboxDenied: an agent
+    may PUBLISH into a peer's inbox but must not SUBSCRIBE to it (proven
+    above). Delivery is confirmed via the PEER itself subscribing to its own
+    inbox (a rule it holds independently -- agentbus/dm/${username}/inbox
+    subscribe -- so this test isolates the PUBLISH grant under test, not
+    some other permission)."""
+
+    async def test_publish_to_peer_inbox_is_allowed(self, provisioned, provisioned_peer):
+        topic = f"agentbus/dm/{PEER}/inbox"
+        received = []
+
+        async def subscriber():
+            async with aiomqtt.Client(
+                provisioned["host"], provisioned["port"],
+                username=provisioned_peer["agent"], password=provisioned_peer["password"], timeout=5,
+            ) as c:
+                await c.subscribe(topic)
+                try:
+                    async with asyncio.timeout(5):
+                        async for msg in c.messages:
+                            received.append(msg.payload)
+                            break
+                except TimeoutError:
+                    pass
+
+        async def publisher():
+            # Give the subscriber a moment to (successfully) subscribe first.
+            await asyncio.sleep(1)
+            async with aiomqtt.Client(
+                provisioned["host"], provisioned["port"],
+                username=provisioned["agent"], password=provisioned["password"],
+                timeout=5,
+            ) as c:
+                await c.publish(topic, payload=b"hello-peer-inbox")
+
+        await asyncio.gather(subscriber(), publisher())
+        assert received == [b"hello-peer-inbox"]
 
 
 class TestOwnTopicsAllowed:
