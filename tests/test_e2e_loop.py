@@ -21,9 +21,16 @@ async def test_bounded_pingpong_until_goal(emqx, tmp_path):
     """
     # Worker B: replies "ack N" to each `continue`; also watches the
     # conversation's control topic so it can observe `goal_reached` and stop.
+    # `send()` now routes ordinary turns (type="continue") to the
+    # RECIPIENT's personal inbox rather than a shared convo topic, so B
+    # subscribes to its own dm inbox instead of the convo inbox. `listen`
+    # still auto-subscribes the convo ctl topic on first use, and matches
+    # incoming envelopes by convo_id regardless of which subscribed topic
+    # they arrived on, so this "receive turns via personal inbox, receive
+    # control via convo ctl" split just works through the same `listen` loop.
     txb = MqttTransport(mqtt_url(emqx), client_id="B", will=make_will("B"))
     await txb.connect()
-    await txb.subscribe(topics.convo_inbox("c1"))
+    await txb.subscribe(topics.dm_inbox("B"))
     await txb.subscribe(topics.convo_ctl("c1"))
     hb = build_handlers(AgentConfig("x", "B", "B", "p"), txb, ContextStore(tmp_path / "b"))
 

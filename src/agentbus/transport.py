@@ -166,6 +166,20 @@ class MqttTransport:
             # discarding it.
             self._holding.append(env)
 
+    def drain(self) -> list[Envelope]:
+        """Non-blocking: pop and return every envelope currently buffered --
+        both anything parked in `_holding` (didn't match a convo_id filter
+        in an earlier `recv()`) and anything sitting in `_queue` -- without
+        waiting for more to arrive. Used by `poll` for a check-your-inbox
+        model instead of a blocking `recv()`. Dedup is already handled by
+        the reader loop's `_seen` set, so nothing here needs to re-check.
+        """
+        out = list(self._holding)
+        self._holding.clear()
+        while not self._queue.empty():
+            out.append(self._queue.get_nowait())
+        return out
+
     async def disconnect(self) -> None:
         if self._reader:
             self._reader.cancel()

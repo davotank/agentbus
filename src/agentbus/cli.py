@@ -190,12 +190,18 @@ def _cmd_mcp_server(a) -> int:
 
     load_env_file(getattr(a, "env_file", None))
     cfg = AgentConfig.from_env()
+    # persistent=True (durable MQTT session) so this resident mcp-server's
+    # personal inbox keeps queuing messages at the broker across
+    # reconnects/turns, and a stable client_id so the broker recognizes it
+    # as the SAME session on reconnect rather than starting a fresh
+    # (empty) one.
     tx = MqttTransport(
         cfg.broker,
-        cfg.agent_id,
+        f"{cfg.agent_id}-mcp",
         cfg.username,
         cfg.password,
         will=make_will(cfg.agent_id),
+        persistent=True,
         ca_file=cfg.ca_file,
         tls_insecure=cfg.tls_insecure,
     )
@@ -208,7 +214,66 @@ def _cmd_mcp_server(a) -> int:
     # loop" errors on the first tool call. Instead, connect/disconnect are
     # wired through FastMCP's `lifespan=`, which runs inside the same loop
     # `run()` creates.
-    build_server(cfg, tx, store, lifespan=mqtt_lifespan(tx)).run()
+    #
+    # `on_connect` subscribes this resident server to its own personal
+    # inbox on startup (rather than lazily on first `poll`), so the durable
+    # session starts queuing messages at the broker from the moment the
+    # server comes up.
+    async def _subscribe_own_inbox() -> None:
+        from . import topics
+
+        await tx.subscribe(topics.dm_inbox(cfg.agent_id))
+
+    build_server(
+        cfg, tx, store,
+        lifespan=mqtt_lifespan(tx, on_connect=_subscribe_own_inbox),
+    ).run()
+    return 0
+
+
+def _cmd_poll(a) -> int:
+    from .transport import MqttTransport
+    from .registry import make_will
+    from .server import poll_drain
+    from .env_file import load_env_file
+    from . import topics
+
+    load_env_file(getattr(a, "env_file", None))
+    cfg = AgentConfig.from_env()
+
+    async def _run() -> list[dict]:
+        # Stable client_id + persistent session: this is the "connect,
+        # drain what's queued, disconnect" scriptable poll -- using the
+        # SAME client_id every time is what lets the broker recognize this
+        # as the same durable session and hand back anything that queued
+        # up since the last poll.
+        tx = MqttTransport(
+            cfg.broker,
+            f"{cfg.agent_id}-inbox",
+            cfg.username,
+            cfg.password,
+            will=make_will(cfg.agent_id),
+            persistent=True,
+            ca_file=cfg.ca_file,
+            tls_insecure=cfg.tls_insecure,
+        )
+        await tx.connect()
+        try:
+            await tx.subscribe(topics.dm_inbox(cfg.agent_id))
+            envs = await poll_drain(tx, a.max_wait)
+            return [env.to_dict() for env in envs]
+        finally:
+            await tx.disconnect()
+
+    envelopes = asyncio.run(_run())
+
+    if a.json:
+        print(json.dumps(envelopes))
+    elif not envelopes:
+        print("(inbox empty)")
+    else:
+        for e in envelopes:
+            print(f"[{e['ts']}] from={e['from']} type={e['type']} convo={e['convo_id']} turn={e['turn']}: {e['body']}")
     return 0
 
 
@@ -235,6 +300,12 @@ def main(argv: list[str] | None = None) -> int:
     doc = sub.add_parser("doctor", help="validate this host's broker connection end-to-end")
     doc.add_argument("--env-file", default=None, help="env file to load (default ~/.agentbus/agent.env)")
     doc.set_defaults(fn=_cmd_doctor)
+
+    po = sub.add_parser("poll", help="check your personal inbox: connect, drain queued messages, disconnect")
+    po.add_argument("--env-file", default=None, help="env file to load (default ~/.agentbus/agent.env)")
+    po.add_argument("--max-wait", type=float, default=3.0, help="seconds to wait for queued messages to flush (default 3.0)")
+    po.add_argument("--json", action="store_true", help="print raw JSON envelopes instead of a readable summary")
+    po.set_defaults(fn=_cmd_poll)
 
     a = p.parse_args(argv)
     return a.fn(a)

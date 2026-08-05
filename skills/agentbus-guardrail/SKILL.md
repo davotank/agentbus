@@ -24,15 +24,17 @@ To send your result back to the orchestrator on the SAME conversation you're han
 send(to=<orchestrator-id>, convo_id=<the convo you're in>, type="reply", body=<your result>)
 ```
 
-The `send` tool routes automatically — you do NOT choose topics, publish raw MQTT, or set `retain`.
+`send(to=X, ...)` always drops the message into X's own personal inbox (`agentbus/dm/X/inbox`) — except `type="new_convo"`, which goes to X's dispatcher lane instead. You do NOT choose topics, publish raw MQTT, or set `retain`.
 
 **Do NOT use `type="new_convo"` to reply.** `new_convo` opens a brand-new conversation on the *other* agent's dispatcher (it cold-starts a fresh worker there). It is ONLY for *starting* work on another agent — never for answering within a conversation you're already in. To answer, use `type="reply"` (or `"continue"`) with the convo_id you received.
 
-## Listen loop: inbox AND control topic are both covered by `listen`
+## Receiving: poll your inbox (preferred) or listen
 
-Calling the `listen(convo_id)` tool auto-subscribes, on first use for that convo, to BOTH topics:
+To receive, call `poll()` — it drains your own `agentbus/dm/<you>/inbox`, subscribing on first call if needed, and returns whatever's addressed to you (`[]` if nothing). **`poll()` is preferred over `listen()` for a turn-based agent**: it doesn't block and doesn't require holding a live connection open between turns — check your mailbox, act, done.
 
-1. **`agentbus/convo/<id>/inbox`** — for task messages from the orchestrator (type: `new_convo` or `continue`)
-2. **`agentbus/convo/<id>/ctl`** — for control signals (`goal_reached`, `stop`). Signals are published RETAINED so a late subscriber still sees the latest state.
+`listen(convo_id)` remains the blocking variant, useful for a warm worker session that wants to sit and wait rather than be re-invoked to poll. Calling it auto-subscribes, on first use for that convo, to:
 
-So just loop on `listen(convo_id)` — no manual subscribe needed. Retained ctl messages are still delivered on subscribe regardless of when it happens, so you won't miss a signal that fired before you started listening.
+1. **`agentbus/convo/<id>/ctl`** — for control signals (`goal_reached`, `stop`). Signals are published RETAINED so a late subscriber still sees the latest state, regardless of when the subscribe happens.
+2. `agentbus/convo/<id>/inbox` — a legacy shared-convo topic; ordinary task turns (`continue`/`reply`) no longer route here, they route to your personal `dm/<you>/inbox` instead (drained by `poll()`, or by `listen(convo_id)` if you also happen to be subscribed there — `listen` matches by `convo_id` in the envelope, not by topic).
+
+If you use `listen(convo_id)` as your main loop, you still need `poll()` (or an explicit `tx.subscribe` to your own inbox) to actually receive task turns — `listen`'s auto-subscribe alone no longer covers where those land.
